@@ -1,6 +1,6 @@
 {
   "name": "dsh-notepad-ctrlf",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Find visible text in the current conversation with Ctrl+F, including older history, with match-case, whole-word, and wrap controls.",
   "type": "module",
   "author": "KeYu0Fan",

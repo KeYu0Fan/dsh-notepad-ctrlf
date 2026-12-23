@@ -305,6 +305,55 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function scrollRangeIntoView(range, flow) {
+      const start = range.startContainer.nodeType === 3
+        ? range.startContainer.parentElement
+        : range.startContainer
+      if (start === null) return
+      const outer = flow.closest('[data-conversation-scroll]')
+      if (outer === null) {
+        if (start.scrollIntoView) start.scrollIntoView({ block: 'center', inline: 'nearest' })
+        return
+      }
+      const scrolls = (element, axis) => {
+        const style = window.getComputedStyle(element)
+        const overflow = axis === 'y' ? style.overflowY : style.overflowX
+        return overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay'
+      }
+      const scrollers = []
+      let current = start
+      while (current !== null) {
+        if (current === outer) {
+          if (scrolls(current, 'y') || scrolls(current, 'x')) scrollers.push(current)
+          break
+        }
+        if (current !== flow) {
+          const vertical = scrolls(current, 'y') && current.scrollHeight > current.clientHeight
+          const horizontal = scrolls(current, 'x') && current.scrollWidth > current.clientWidth
+          if (vertical || horizontal) scrollers.push(current)
+        }
+        current = current.parentElement
+      }
+      if (scrollers.length === 0) {
+        if (start.scrollIntoView) start.scrollIntoView({ block: 'center', inline: 'nearest' })
+        return
+      }
+      for (const scroller of scrollers) {
+        const rects = range.getClientRects()
+        const rect = rects.length > 0 ? rects[0] : range.getBoundingClientRect()
+        if (rect.width + rect.height <= 0) continue
+        const box = scroller.getBoundingClientRect()
+        if (scrolls(scroller, 'y') && scroller.scrollHeight > scroller.clientHeight) {
+          const delta = rect.top + rect.height / 2 - (box.top + scroller.clientHeight / 2)
+          if (Math.abs(delta) > 0.5) scroller.scrollTop += delta
+        }
+        if (scrolls(scroller, 'x') && scroller.scrollWidth > scroller.clientWidth) {
+          const delta = rect.left + rect.width / 2 - (box.left + scroller.clientWidth / 2)
+          if (Math.abs(delta) > 0.5) scroller.scrollLeft += delta
+        }
+      }
+    }
+
     async function applyRange(range, flow, scroll, isCurrent) {
       let element = range.startContainer.nodeType === 3
         ? range.startContainer.parentElement
@@ -341,19 +390,7 @@ window.__ModuleLoader__.load({
       }
       if (scroll) {
         try {
-          const start = range.startContainer.nodeType === 3
-            ? range.startContainer.parentElement
-            : range.startContainer
-          const rects = range.getClientRects()
-          const rect = rects.length > 0 ? rects[0] : range.getBoundingClientRect()
-          const scroller = flow.closest('[data-conversation-scroll]')
-          if (scroller !== null && rect.width + rect.height > 0) {
-            const box = scroller.getBoundingClientRect()
-            const delta = rect.top + rect.height / 2 - (box.top + scroller.clientHeight / 2)
-            if (Math.abs(delta) > 0.5) scroller.scrollTop += delta
-          } else if (start !== null && start.scrollIntoView) {
-            start.scrollIntoView({ block: 'center', inline: 'nearest' })
-          }
+          scrollRangeIntoView(range, flow)
         } catch {
           // A concurrent transcript update can invalidate the landing target.
         }
