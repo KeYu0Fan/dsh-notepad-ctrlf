@@ -340,15 +340,22 @@ window.__ModuleLoader__.load({
         return false
       }
       if (scroll) {
-        const start = range.startContainer.nodeType === 3
-          ? range.startContainer.parentElement
-          : range.startContainer
-        if (start !== null && start.scrollIntoView) {
-          try {
+        try {
+          const start = range.startContainer.nodeType === 3
+            ? range.startContainer.parentElement
+            : range.startContainer
+          const rects = range.getClientRects()
+          const rect = rects.length > 0 ? rects[0] : range.getBoundingClientRect()
+          const scroller = flow.closest('[data-conversation-scroll]')
+          if (scroller !== null && rect.width + rect.height > 0) {
+            const box = scroller.getBoundingClientRect()
+            const delta = rect.top + rect.height / 2 - (box.top + scroller.clientHeight / 2)
+            if (Math.abs(delta) > 0.5) scroller.scrollTop += delta
+          } else if (start !== null && start.scrollIntoView) {
             start.scrollIntoView({ block: 'center', inline: 'nearest' })
-          } catch {
-            // A concurrent transcript update can invalidate the landing target.
           }
+        } catch {
+          // A concurrent transcript update can invalidate the landing target.
         }
       }
       return true
