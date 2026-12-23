@@ -1,0 +1,55 @@
+{
+  "name": "dsh-notepad-ctrlf",
+  "version": "0.1.0",
+  "description": "Find text anywhere in the current conversation with Ctrl+F, including history that has not been loaded yet.",
+  "type": "module",
+  "author": "KeYu0Fan",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "conversation",
+    "find",
+    "search",
+    "ctrl-f"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "homepage": "https://github.com/KeYu0Fan/dsh-notepad-ctrlf#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KeYu0Fan/dsh-notepad-ctrlf.git"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
