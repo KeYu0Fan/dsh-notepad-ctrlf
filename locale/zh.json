@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "记事本 Ctrl+F",
-    "description": "用 Ctrl+F 在当前会话的完整历史中查找文本，包括尚未加载的更早消息。",
+    "description": "用 Ctrl+F 在当前会话的可见文本中查找，包括尚未加载的更早历史，并支持区分大小写、全词和回绕。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

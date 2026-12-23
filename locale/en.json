@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Notepad Ctrl+F",
-    "description": "Find text anywhere in the current conversation with Ctrl+F, including history that has not been loaded yet.",
+    "description": "Find visible text in the current conversation with Ctrl+F, including older history, with match-case, whole-word, and wrap controls.",
     "detail": "docs/DETAIL.md"
   }
 }

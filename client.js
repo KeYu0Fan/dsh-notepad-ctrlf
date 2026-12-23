@@ -17,6 +17,10 @@ window.__ModuleLoader__.load({
         previous: 'Previous match',
         next: 'Next match',
         close: 'Close find',
+        matchCase: 'Match case',
+        wholeWord: 'Whole word',
+        wrap: 'Wrap around',
+        pressEnter: 'Press Enter to search.',
         loading: 'Loading full history…',
         partial: 'Could not load all history; searching loaded content.',
         tooLarge: 'History is too long; searching loaded content.',
@@ -28,6 +32,10 @@ window.__ModuleLoader__.load({
         previous: '上一个匹配',
         next: '下一个匹配',
         close: '关闭查找',
+        matchCase: '区分大小写',
+        wholeWord: '全词匹配',
+        wrap: '回绕',
+        pressEnter: '按回车开始查找。',
         loading: '正在加载完整历史…',
         partial: '未能加载完整历史，正在已加载内容中查找。',
         tooLarge: '历史过长，正在已加载内容中查找。',
@@ -44,7 +52,10 @@ window.__ModuleLoader__.load({
 
     const SKIP_TEXT_ANCESTORS = [
       'script', 'style', 'noscript', 'textarea', 'input', 'select', 'option', 'button',
-      '[role="button"]', '[aria-hidden="true"]', '[contenteditable="true"]', '[data-chat-history]',
+      '[role="button"]', '[aria-hidden="true"]:not(.katex-html)', '[contenteditable="true"]', '[data-chat-history]',
+      '[hidden]', '[data-turn-process-hidden]', '[data-chat-group-part="reasoning"]', '[data-variant="think"]',
+      '.katex-mathml', '.sr-only', '[class*="visuallyHidden"]', '[data-text-interaction-exclude]', '[inert]',
+      'details:not([open]) > :not(summary)', '[data-chat-flow-kind="system-prompt"]',
     ].join(', ')
 
     const CSS = `
@@ -105,6 +116,10 @@ window.__ModuleLoader__.load({
 }
 .dsh-notepad-ctrlf-button:hover:not(:disabled) {
   background: var(--dsw-alias-card-fill-hover, color-mix(in srgb, currentColor 10%, transparent));
+}
+.dsh-notepad-ctrlf-button[aria-pressed="true"] {
+  background: var(--dsw-alias-card-fill-hover, color-mix(in srgb, currentColor 14%, transparent));
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l1, color-mix(in srgb, currentColor 22%, transparent));
 }
 .dsh-notepad-ctrlf-button:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, currentColor);
@@ -203,7 +218,7 @@ window.__ModuleLoader__.load({
       const parent = node.parentElement
       if (parent === null) return false
       if (parent.closest(SKIP_TEXT_ANCESTORS) !== null) return false
-      if (parent.closest('[data-chat-node-key], [data-chat-group-key]') === null) return false
+      if (parent.closest('[data-chat-node-key], [data-chat-group-key], [data-submission-echo], [data-pending-steering]') === null) return false
       return true
     }
 
@@ -234,16 +249,33 @@ window.__ModuleLoader__.load({
       return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     }
 
-    function findMatches(model, query) {
+    function isAsciiWordChar(character) {
+      return character !== undefined && /[A-Za-z0-9_]/.test(character)
+    }
+
+    function passesWholeWord(text, start, end, query) {
+      if (isAsciiWordChar(query[0]) && start > 0 && isAsciiWordChar(text[start - 1])) return false
+      if (isAsciiWordChar(query[query.length - 1]) && end < text.length && isAsciiWordChar(text[end])) return false
+      return true
+    }
+
+    function findMatches(model, query, options) {
       if (query.length === 0) return { matches: [], capped: false }
-      const pattern = new RegExp(escapeRegExp(query), 'gi')
+      const flags = options && options.caseSensitive ? 'g' : 'gi'
+      const wholeWord = options !== undefined && options.wholeWord === true
+      const pattern = new RegExp(escapeRegExp(query), flags)
       const matches = []
       let found = pattern.exec(model.text)
-      while (found !== null && matches.length < MAX_MATCHES) {
-        matches.push({ start: found.index, end: found.index + found[0].length })
+      while (found !== null) {
+        const start = found.index
+        const end = start + found[0].length
+        if (!wholeWord || passesWholeWord(model.text, start, end, query)) {
+          if (matches.length >= MAX_MATCHES) return { matches, capped: true }
+          matches.push({ start, end })
+        }
         found = pattern.exec(model.text)
       }
-      return { matches, capped: found !== null }
+      return { matches, capped: false }
     }
 
     function locate(pieces, offset) {
@@ -328,6 +360,19 @@ window.__ModuleLoader__.load({
       return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
     }
 
+    function selectionMatchIndex(model, matches) {
+      const selection = window.getSelection()
+      if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return -1
+      const range = selection.getRangeAt(0)
+      if (range.startContainer.nodeType !== 3 || range.endContainer.nodeType !== 3) return -1
+      const startPiece = model.pieces.find(piece => piece.node === range.startContainer)
+      const endPiece = model.pieces.find(piece => piece.node === range.endContainer)
+      if (startPiece === undefined || endPiece === undefined) return -1
+      const start = startPiece.start + range.startOffset
+      const end = endPiece.start + range.endOffset
+      return matches.findIndex(match => match.start === start && match.end === end)
+    }
+
     function durableEventCount(binding) {
       let count = 0
       for (const entry of binding.eventSource.getSnapshot().entries) {
@@ -357,9 +402,17 @@ window.__ModuleLoader__.load({
           const selectSeqRef = useRef(0)
           const loadSeqRef = useRef(0)
           const openRef = useRef(false)
+          const selectionActiveRef = useRef(false)
+          const selectionResyncRef = useRef({ windowStart: 0, attempts: 0 })
+          const composingRef = useRef(false)
+          const compositionEndedAtRef = useRef(0)
 
           const [open, setOpen] = useState(false)
           const [query, setQuery] = useState('')
+          const [submittedQuery, setSubmittedQuery] = useState('')
+          const [caseSensitive, setCaseSensitive] = useState(false)
+          const [wholeWord, setWholeWord] = useState(false)
+          const [wrap, setWrap] = useState(true)
           const [total, setTotal] = useState(0)
           const [current, setCurrent] = useState(0)
           const [capped, setCapped] = useState(false)
@@ -369,6 +422,7 @@ window.__ModuleLoader__.load({
           const [focusTick, setFocusTick] = useState(0)
 
           const hasQuery = query.length > 0
+          const hasSubmittedQuery = submittedQuery.length > 0
 
           const rootOf = useCallback(
             () => conversationRootFor(anchorRef.current, sessionId),
@@ -398,6 +452,7 @@ window.__ModuleLoader__.load({
             setCurrent(0)
             setCapped(false)
             setNoChat(false)
+            selectionActiveRef.current = false
             clearSelection()
           }, [])
 
@@ -408,8 +463,11 @@ window.__ModuleLoader__.load({
               : null
             previousFocusRef.current = null
             openRef.current = false
+            composingRef.current = false
+            compositionEndedAtRef.current = 0
             selectSeqRef.current += 1
             loadSeqRef.current += 1
+            selectionActiveRef.current = false
             clearSelection()
             setOpen(false)
             if (restore instanceof HTMLElement && restore.isConnected) {
@@ -421,26 +479,36 @@ window.__ModuleLoader__.load({
 
           const selectMatch = useCallback(async (index, options) => {
             const opts = options || {}
+            if (opts.reconcile !== true) {
+              selectionResyncRef.current.windowStart = 0
+              selectionResyncRef.current.attempts = 0
+            }
             const model = opts.model || modelRef.current
             const matches = opts.matches || matchesRef.current
             if (model === null || matches === null || matches.length === 0) return
             const count = matches.length
-            const normalized = ((index % count) + count) % count
+            const normalized = opts.wrap === false ? index : ((index % count) + count) % count
+            if (normalized < 0 || normalized >= count) return
             const seq = ++selectSeqRef.current
             currentRef.current = normalized
             setCurrent(normalized)
             const range = rangeFor(model, matches[normalized])
-            if (range === null) return
+            if (range === null) {
+              selectionActiveRef.current = false
+              return
+            }
+            selectionActiveRef.current = false
             clearSelection()
-            await applyRange(
+            const applied = await applyRange(
               range,
               model.flow,
               opts.scroll !== false,
               () => seq === selectSeqRef.current,
             )
+            if (seq === selectSeqRef.current) selectionActiveRef.current = applied
           }, [])
 
-          const runSearch = useCallback((searchText) => {
+          const runSearch = useCallback((searchText, options) => {
             const root = rootOf()
             const flow = root === null ? null : root.querySelector('[data-chat-flow]')
             if (flow === null) {
@@ -451,11 +519,12 @@ window.__ModuleLoader__.load({
               setCurrent(0)
               setCapped(false)
               setNoChat(true)
+              selectionActiveRef.current = false
               clearSelection()
               return
             }
             const model = buildTextModel(flow)
-            const found = findMatches(model, searchText)
+            const found = findMatches(model, searchText, options)
             matchesRef.current = found.matches
             modelRef.current = model
             setNoChat(false)
@@ -464,6 +533,7 @@ window.__ModuleLoader__.load({
             if (found.matches.length === 0) {
               currentRef.current = 0
               setCurrent(0)
+              selectionActiveRef.current = false
               clearSelection()
               return
             }
@@ -473,19 +543,25 @@ window.__ModuleLoader__.load({
             void selectMatch(initial, { model, matches: found.matches })
           }, [rootOf, selectMatch])
 
-          const refreshSearch = useCallback((searchText) => {
+          const refreshSearch = useCallback((searchText, options) => {
             const root = rootOf()
             const flow = root === null ? null : root.querySelector('[data-chat-flow]')
             if (flow === null) {
               matchesRef.current = []
               modelRef.current = null
+              currentRef.current = 0
               setTotal(0)
+              setCurrent(0)
               setCapped(false)
               setNoChat(true)
+              if (selectionActiveRef.current) {
+                selectionActiveRef.current = false
+                clearSelection()
+              }
               return
             }
             const model = buildTextModel(flow)
-            const found = findMatches(model, searchText)
+            const found = findMatches(model, searchText, options)
             matchesRef.current = found.matches
             modelRef.current = model
             setNoChat(false)
@@ -494,18 +570,47 @@ window.__ModuleLoader__.load({
             if (found.matches.length === 0) {
               currentRef.current = 0
               setCurrent(0)
+              if (selectionActiveRef.current) {
+                selectionActiveRef.current = false
+                clearSelection()
+              }
+              return
+            }
+            const selected = selectionActiveRef.current ? selectionMatchIndex(model, found.matches) : -1
+            if (selected >= 0) {
+              selectionResyncRef.current.windowStart = 0
+              selectionResyncRef.current.attempts = 0
+              currentRef.current = selected
+              setCurrent(selected)
               return
             }
             const next = Math.min(currentRef.current, found.matches.length - 1)
             currentRef.current = next
             setCurrent(next)
-          }, [rootOf])
+            if (selectionActiveRef.current) {
+              const now = Date.now()
+              const resync = selectionResyncRef.current
+              if (now - resync.windowStart > 1000) {
+                resync.windowStart = now
+                resync.attempts = 0
+              }
+              resync.attempts += 1
+              if (resync.attempts > 3) {
+                selectionActiveRef.current = false
+                clearSelection()
+                return
+              }
+              void selectMatch(next, { model, matches: found.matches, scroll: false, reconcile: true })
+            }
+          }, [rootOf, selectMatch])
 
           const go = useCallback((delta) => {
             const count = matchesRef.current.length
             if (count === 0) return
-            void selectMatch(currentRef.current + delta)
-          }, [selectMatch])
+            const next = currentRef.current + delta
+            if (!wrap && (next < 0 || next >= count)) return
+            void selectMatch(next, { wrap })
+          }, [selectMatch, wrap])
 
           useEffect(() => {
             openRef.current = open
@@ -516,6 +621,7 @@ window.__ModuleLoader__.load({
             openRef.current = false
             setOpen(false)
             setQuery('')
+            setSubmittedQuery('')
             setHistoryState('idle')
             setPagesLoaded(0)
             setTotal(0)
@@ -525,6 +631,9 @@ window.__ModuleLoader__.load({
             selectSeqRef.current += 1
             loadSeqRef.current += 1
             previousFocusRef.current = null
+            composingRef.current = false
+            compositionEndedAtRef.current = 0
+            selectionActiveRef.current = false
             clearSelection()
           }, [sessionId])
 
@@ -532,7 +641,7 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             const onKeyDown = (event) => {
               if (event.defaultPrevented) return
-              if (event.isComposing || event.keyCode === 229) return
+              if (composingRef.current || event.isComposing || event.keyCode === 229) return
               if (openRef.current && event.key === 'Escape') {
                 const panel = panelRef.current
                 const root = rootOf()
@@ -563,15 +672,17 @@ window.__ModuleLoader__.load({
             const onPointerDown = (event) => {
               const panel = panelRef.current
               if (panel !== null && event.target instanceof Node && panel.contains(event.target)) return
+              selectSeqRef.current += 1
+              selectionActiveRef.current = false
               clearSelection()
             }
             document.addEventListener('pointerdown', onPointerDown, true)
             return () => document.removeEventListener('pointerdown', onPointerDown, true)
           }, [open])
 
-          // Clearing the query clears the previous result and any native selection highlight.
+          // A closed panel or an edited/unsent query leaves no stale result or selection behind.
           useEffect(() => {
-            if (open && hasQuery) return
+            if (open && hasSubmittedQuery) return
             selectSeqRef.current += 1
             matchesRef.current = []
             modelRef.current = null
@@ -582,12 +693,14 @@ window.__ModuleLoader__.load({
             setNoChat(false)
             setHistoryState('idle')
             setPagesLoaded(0)
+            selectionActiveRef.current = false
             clearSelection()
-          }, [open, hasQuery])
+            if (!open) setSubmittedQuery('')
+          }, [open, hasSubmittedQuery])
 
-          // The first non-empty query loads older history before the first scan.
+          // The first Enter-submitted query loads older history before the first scan.
           useEffect(() => {
-            if (!open || !hasQuery || openState !== 'open') return
+            if (!open || !hasSubmittedQuery || openState !== 'open') return
             let cancelled = false
             const runId = ++loadSeqRef.current
             const binding = ctx.sessions.binding(sessionId)
@@ -648,21 +761,21 @@ window.__ModuleLoader__.load({
             return () => {
               cancelled = true
             }
-          }, [open, hasQuery, openState, sessionId])
+          }, [hasSubmittedQuery, open, openState, sessionId])
 
           // Search only after history loading has settled (or failed softly).
           useEffect(() => {
-            if (!open || !hasQuery) return
+            if (!open || !hasSubmittedQuery) return
             if (historyState !== 'ready' && historyState !== 'partial' && historyState !== 'tooLarge') return
             const timer = setTimeout(() => {
-              runSearch(query)
+              runSearch(submittedQuery, { caseSensitive, wholeWord })
             }, 80)
             return () => clearTimeout(timer)
-          }, [hasQuery, historyState, open, query, runSearch])
+          }, [caseSensitive, hasSubmittedQuery, historyState, open, runSearch, submittedQuery, wholeWord])
 
           // Durable session updates invalidate DOM ranges; refresh counts without stealing the view.
           useEffect(() => {
-            if (!open || !hasQuery || historyState === 'idle' || historyState === 'loading') return
+            if (!open || !hasSubmittedQuery || historyState === 'idle' || historyState === 'loading') return
             const binding = ctx.sessions.binding(sessionId)
             if (binding === undefined) return undefined
             let timer = null
@@ -676,14 +789,66 @@ window.__ModuleLoader__.load({
               if (timer !== null) clearTimeout(timer)
               timer = setTimeout(() => {
                 timer = null
-                if (openRef.current) refreshSearch(query)
+                if (openRef.current) refreshSearch(submittedQuery, { caseSensitive, wholeWord })
               }, 250)
             })
             return () => {
               unsubscribe()
               if (timer !== null) clearTimeout(timer)
             }
-          }, [hasQuery, historyState, open, query, refreshSearch, sessionId])
+          }, [caseSensitive, hasSubmittedQuery, historyState, open, refreshSearch, sessionId, submittedQuery, wholeWord])
+
+          // Local disclosure and view changes alter visibility without emitting a session event.
+          useEffect(() => {
+            if (!open || !hasSubmittedQuery || historyState === 'idle' || historyState === 'loading') return undefined
+            const root = rootOf()
+            if (root === null) return undefined
+            let timer = null
+            const refersToFlow = node => node instanceof Element
+              && (node.matches('[data-chat-flow]') || node.querySelector('[data-chat-flow]') !== null)
+            const relevant = (record) => {
+              const anchor = anchorRef.current
+              if (anchor !== null && (record.target === anchor || anchor.contains(record.target))) return false
+              if (record.type === 'childList') {
+                for (const node of record.addedNodes) {
+                  if (refersToFlow(node)) return true
+                }
+                for (const node of record.removedNodes) {
+                  if (refersToFlow(node)) return true
+                }
+              }
+              const target = record.target instanceof Element ? record.target : record.target.parentElement
+              if (target === null) return false
+              return target.closest('[data-chat-flow]') !== null || refersToFlow(target)
+            }
+            const schedule = () => {
+              if (timer !== null) clearTimeout(timer)
+              timer = setTimeout(() => {
+                timer = null
+                if (openRef.current) refreshSearch(submittedQuery, { caseSensitive, wholeWord })
+              }, 300)
+            }
+            const observer = new MutationObserver(records => {
+              if (records.some(relevant)) schedule()
+            })
+            observer.observe(root, {
+              subtree: true,
+              childList: true,
+              attributes: true,
+              attributeFilter: ['hidden', 'inert', 'open', 'aria-hidden', 'data-turn-process-hidden', 'data-chat-group-part', 'data-variant', 'class', 'style'],
+            })
+            const ancestorObserver = new MutationObserver(records => {
+              if (records.some(record => record.attributeName === 'inert')) schedule()
+            })
+            if (document.documentElement !== null) {
+              ancestorObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['inert'], subtree: true })
+            }
+            return () => {
+              observer.disconnect()
+              ancestorObserver.disconnect()
+              if (timer !== null) clearTimeout(timer)
+            }
+          }, [caseSensitive, hasSubmittedQuery, historyState, open, refreshSearch, rootOf, submittedQuery, wholeWord])
 
           useEffect(() => {
             if (!open) return
@@ -700,13 +865,36 @@ window.__ModuleLoader__.load({
 
           const changeQuery = (event) => {
             setQuery(event.target.value)
+            setSubmittedQuery('')
+            setHistoryState('idle')
+            setPagesLoaded(0)
             resetResults()
           }
 
+          const toggleCase = () => {
+            setCaseSensitive(value => !value)
+            if (hasSubmittedQuery) resetResults()
+          }
+
+          const toggleWholeWord = () => {
+            setWholeWord(value => !value)
+            if (hasSubmittedQuery) resetResults()
+          }
+
+          const toggleWrap = () => {
+            setWrap(value => !value)
+          }
+
           const onInputKeyDown = (event) => {
-            if (event.isComposing || event.keyCode === 229) return
+            if (composingRef.current || event.isComposing || event.keyCode === 229) return
+            if (event.key === 'Enter' && Date.now() - compositionEndedAtRef.current < 100) return
             if (event.key === 'Enter') {
               event.preventDefault()
+              if (query.length === 0) return
+              if (query !== submittedQuery) {
+                setSubmittedQuery(query)
+                return
+              }
               go(event.shiftKey ? -1 : 1)
             } else if (event.key === 'Escape') {
               event.preventDefault()
@@ -723,12 +911,16 @@ window.__ModuleLoader__.load({
             }, 0)
           }
 
-          const countText = historyState === 'loading'
-            ? '…'
-            : `${total === 0 ? 0 : current + 1}/${total}${capped ? '+' : ''}`
+          const countText = !hasSubmittedQuery
+            ? ''
+            : historyState === 'loading'
+              ? '…'
+              : `${total === 0 ? 0 : current + 1}/${total}${capped ? '+' : ''}`
 
           let status = null
-          if (historyState === 'loading') {
+          if (hasQuery && !hasSubmittedQuery) {
+            status = tr('pressEnter')
+          } else if (historyState === 'loading') {
             status = tr('loading')
             if (pagesLoaded > 0) status += ` (${pagesLoaded})`
           } else if (historyState === 'partial') {
@@ -774,6 +966,16 @@ window.__ModuleLoader__.load({
                   'data-notepad-ctrlf-input': '',
                   onChange: changeQuery,
                   onKeyDown: onInputKeyDown,
+                  onCompositionStart: () => {
+                    composingRef.current = true
+                  },
+                  onCompositionEnd: () => {
+                    composingRef.current = false
+                    compositionEndedAtRef.current = Date.now()
+                  },
+                  onBlur: () => {
+                    composingRef.current = false
+                  },
                 }),
                 h(
                   'span',
@@ -785,9 +987,49 @@ window.__ModuleLoader__.load({
                   {
                     type: 'button',
                     className: 'dsh-notepad-ctrlf-button',
+                    'aria-label': tr('matchCase'),
+                    title: tr('matchCase'),
+                    'aria-pressed': caseSensitive,
+                    onMouseDown: event => event.preventDefault(),
+                    onClick: toggleCase,
+                  },
+                  'Aa',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-notepad-ctrlf-button',
+                    'aria-label': tr('wholeWord'),
+                    title: tr('wholeWord'),
+                    'aria-pressed': wholeWord,
+                    onMouseDown: event => event.preventDefault(),
+                    onClick: toggleWholeWord,
+                  },
+                  'ab',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-notepad-ctrlf-button',
+                    'aria-label': tr('wrap'),
+                    title: tr('wrap'),
+                    'aria-pressed': wrap,
+                    onMouseDown: event => event.preventDefault(),
+                    onClick: toggleWrap,
+                  },
+                  '↻',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-notepad-ctrlf-button',
                     'aria-label': tr('previous'),
                     title: tr('previous'),
-                    disabled: total === 0 || historyState === 'loading',
+                    disabled: total === 0 || historyState === 'loading' || (!wrap && current <= 0),
+                    onMouseDown: event => event.preventDefault(),
                     onClick: () => go(-1),
                   },
                   '↑',
@@ -799,7 +1041,8 @@ window.__ModuleLoader__.load({
                     className: 'dsh-notepad-ctrlf-button',
                     'aria-label': tr('next'),
                     title: tr('next'),
-                    disabled: total === 0 || historyState === 'loading',
+                    disabled: total === 0 || historyState === 'loading' || (!wrap && current >= total - 1),
+                    onMouseDown: event => event.preventDefault(),
                     onClick: () => go(1),
                   },
                   '↓',

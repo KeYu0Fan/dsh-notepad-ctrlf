@@ -1,7 +1,7 @@
 {
   "name": "dsh-notepad-ctrlf",
-  "version": "0.1.0",
-  "description": "Find text anywhere in the current conversation with Ctrl+F, including history that has not been loaded yet.",
+  "version": "0.1.1",
+  "description": "Find visible text in the current conversation with Ctrl+F, including older history, with match-case, whole-word, and wrap controls.",
   "type": "module",
   "author": "KeYu0Fan",
   "license": "MIT",
